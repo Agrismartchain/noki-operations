@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:24.22.2-trixie-slim@sha256:54f84b4cf8432b21aaffd5d3ce8d41e12cea0d10d33c09d2f3c9879d49d6b446 AS base
+FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS base
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
+RUN apk upgrade --no-cache
 
 FROM base AS deps
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -21,18 +22,21 @@ RUN rm -f .npmrc
 RUN corepack enable pnpm && corepack prepare pnpm@10.23.0 --activate
 RUN pnpm build
 
-# Runtime: distroless Node.js 24 on Debian 13 (no shell, no package manager, no npm/corepack/yarn).
-# Index digest pinned (linux/amd64 manifest: sha256:1dfdd0613f3163fe913861ded2540584525b281d65541749726c7d3906382c06).
-# The image ENTRYPOINT is already /nodejs/bin/node, so CMD only carries the script.
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:b8cec4b2f2126ff7bd034ec9ac207ffb3272667dfdc48376e3b035d3270549ba AS runner
+FROM base AS runner
 ENV NODE_ENV=production \
   NEXT_TELEMETRY_DISABLED=1 \
   HOSTNAME=0.0.0.0 \
   PORT=3000
 WORKDIR /app
+RUN addgroup -g 1001 nodeapp && adduser -D -u 1001 -G nodeapp -s /sbin/nologin nodeapp
+# The standalone server needs Node, not the toolchains used to build it.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /sbin/apk \
+    && rm -f /bin/busybox /bin/sh
 COPY --from=builder --chown=1001:1001 /app/.next/standalone ./
 COPY --from=builder --chown=1001:1001 /app/.next/static ./.next/static
 USER 1001:1001
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["/usr/local/bin/node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+ENTRYPOINT ["/usr/local/bin/node"]
 CMD ["server.js"]
